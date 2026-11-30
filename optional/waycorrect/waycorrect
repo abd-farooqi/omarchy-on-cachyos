@@ -316,12 +316,18 @@ class Corrector:
         return apply_case(word, best.term)
 
 
-def query_hyprland_state() -> tuple[str, str]:
+VIRTUAL_KB_TOKENS = ("virtual", "espanso", "ydotool", "wtype")
+
+
+def query_hyprland_state() -> tuple[str, str, str]:
     win_class = ""
+    win_addr = ""
     keymap = "English (US)"
     try:
         out = subprocess.check_output(["hyprctl", "activewindow", "-j"], text=True, timeout=1)
-        win_class = json.loads(out).get("class", "").lower()
+        data = json.loads(out)
+        win_class = data.get("class", "").lower()
+        win_addr = str(data.get("address", "")).removeprefix("0x").lower()
     except Exception:
         pass
     try:
@@ -332,7 +338,7 @@ def query_hyprland_state() -> tuple[str, str]:
                 break
     except Exception:
         pass
-    return win_class, keymap
+    return win_class, win_addr, keymap
 
 
 def find_keyboards() -> list[evdev.InputDevice]:
@@ -341,7 +347,7 @@ def find_keyboards() -> list[evdev.InputDevice]:
         try:
             dev = evdev.InputDevice(path)
             name_l = dev.name.lower()
-            if any(x in name_l for x in ("virtual", "espanso", "ydotool", "wtype")):
+            if any(x in name_l for x in VIRTUAL_KB_TOKENS):
                 dev.close()
                 continue
             caps = dev.capabilities().get(ecodes.EV_KEY, [])
@@ -375,7 +381,7 @@ class Daemon:
         self.hypr_sock: socket.socket | None = None
         self.hypr_buf = ""
 
-        self.active_class, self.active_keymap = query_hyprland_state()
+        self.active_class, self.active_window_addr, self.active_keymap = query_hyprland_state()
         self.buf: list[str] = []
         self.poisoned = False
         self.last_fix: tuple[str, str, str, float] | None = None
@@ -451,14 +457,30 @@ class Daemon:
                 line, self.hypr_buf = self.hypr_buf.split("\n", 1)
                 if line.startswith("activewindow>>"):
                     payload = line[len("activewindow>>"):]
-                    self.active_class = payload.split(",", 1)[0].lower()
-                    self.reset_buffer()
+                    new_class = payload.split(",", 1)[0].lower()
+                    if new_class != self.active_class:
+                        self.active_class = new_class
+                        self.reset_buffer()
+                elif line.startswith("activewindowv2>>"):
+                    new_addr = line[len("activewindowv2>>"):].strip().removeprefix("0x").lower()
+                    if new_addr != self.active_window_addr:
+                        self.active_window_addr = new_addr
+                        self.reset_buffer()
                 elif line.startswith("activelayout>>"):
                     payload = line[len("activelayout>>"):]
                     parts = payload.split(",", 1)
                     if len(parts) == 2:
-                        self.active_keymap = parts[1].strip()
-                        self.reset_buffer()
+                        kb_name = parts[0].strip().lower()
+                        new_keymap = parts[1].strip()
+                        if (
+                            not new_keymap
+                            or new_keymap.lower() == "none"
+                            or any(x in kb_name for x in VIRTUAL_KB_TOKENS)
+                        ):
+                            continue
+                        if new_keymap != self.active_keymap:
+                            self.active_keymap = new_keymap
+                            self.reset_buffer()
         except BlockingIOError:
             pass
         except OSError:
