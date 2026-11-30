@@ -38,9 +38,27 @@ function display(days, now, city, error, offset) {
     return Number(parts[0]) * 60 + Number(parts[1]) > minutes
   })
   var label = next ? next + " " + timeLabel(today.timings[next]) : "Fajr tomorrow"
-  rows.push("", "Location: automatic by IP", "Karachi calculation method | AlAdhan", "Calculated start times; mosque jamaat times may differ.")
+  var countdown = ""
+  if (next) {
+    var target = today.timings[next].split(" ")[0].split(":")
+    var remaining = Number(target[0]) * 60 + Number(target[1]) - minutes
+    countdown = next + " in " + (remaining >= 60 ? Math.floor(remaining / 60) + "h " : "") + (remaining % 60) + "m"
+  } else {
+    var tomorrowClock = dateParts(new Date(now.getTime() + 86400000), offset)
+    var tomorrow = days.find(function(day) {
+      return Number(day.date.gregorian.day) === tomorrowClock.day
+        && Number(day.date.gregorian.month.number) === tomorrowClock.month
+        && Number(day.date.gregorian.year) === tomorrowClock.year
+    })
+    if (tomorrow) {
+      var fajr = tomorrow.timings.Fajr.split(" ")[0].split(":")
+      var wait = 1440 - minutes + Number(fajr[0]) * 60 + Number(fajr[1])
+      countdown = "Fajr in " + Math.floor(wait / 60) + "h " + (wait % 60) + "m"
+    }
+  }
+  rows.push("", "Location: saved city", "Karachi calculation method | AlAdhan", "Calculated start times; mosque jamaat times may differ.")
   if (error) rows.push(error)
-  return {text: label, tooltip: rows.join("\n"), next: next || "", date: today.date.readable,
+  return {text: label, countdown: countdown, tooltip: rows.join("\n"), next: next || "", date: today.date.readable,
     rows: ["Fajr", "Sunrise", "Dhuhr", "Asr", "Maghrib", "Isha"].map(function(name) {
       return {name: name, time: timeLabel(today.timings[name])}
     })}

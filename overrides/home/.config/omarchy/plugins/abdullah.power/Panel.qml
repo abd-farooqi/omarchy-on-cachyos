@@ -279,9 +279,9 @@ Panel {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: root.showPercentage && !vertical
-      ? Math.round(root.batteryFraction * 100) + "% " + root.batteryIcon()
-      : root.batteryIcon()
+    text: root.batteryIcon()
+    labelText: root.showPercentage && !vertical
+      ? Math.round(root.batteryFraction * 100) + "%" : ""
     slotSize: Style.bar.iconSlot * (root.showPercentage && !vertical ? 2 : 1)
     tooltipText: ""
     onPressed: function(b) {
@@ -435,7 +435,9 @@ Panel {
           Column {
             width: (parent.width - parent.spacing) / 2
             spacing: Style.spacing.labelGap
-            InfoPair { label: "Battery size"; value: root.batteryInfo.size || "" }
+            InfoPair { label: "Full capacity"; value: root.batteryInfo.full || root.batteryInfo.size || "—" }
+            InfoPair { label: "Design capacity"; value: root.batteryInfo.design || "—" }
+            InfoPair { label: "Battery health"; value: root.batteryInfo.health || "—" }
             InfoPair { label: "Charge cycles"; value: root.batteryInfo.cycles || "—" }
           }
 

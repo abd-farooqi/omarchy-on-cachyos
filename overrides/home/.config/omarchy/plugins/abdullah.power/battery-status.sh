@@ -2,6 +2,15 @@
 
 omarchy-battery-status --shell
 
+device=$(upower -e | awk '/battery_/ {print; exit}')
+if [[ -n $device ]]; then
+  upower -i "$device" | awk '
+    /energy-full-design:/ {printf "design\t%.1f Wh\n", $2}
+    /energy-full:/ {printf "full\t%.1f Wh\n", $2}
+    /capacity:/ {gsub(/%/, "", $2); printf "health\t%.1f%%\n", $2}
+  '
+fi
+
 for battery in /sys/class/power_supply/*; do
   [[ -r $battery/type && $(<"$battery/type") == Battery ]] || continue
   status=$(<"$battery/status")

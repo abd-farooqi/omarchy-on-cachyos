@@ -46,6 +46,8 @@ if [[ $NORDVPN == y ]] && pacman -Q nordvpn-bin >/dev/null 2>&1; then
   enable_unit nordvpnd.service
   add_group nordvpn
 fi
+# Needed by waycorrect and abdullah.keyboard-overlay to read /dev/input/event*.
+add_group input
 
 # User services. --global would affect every user; this is only yours.
 user_enable() {
@@ -60,4 +62,5 @@ user_enable() {
   fi
 }
 user_enable omarchy-sleep-lock.service
+[[ ${WAYCORRECT:-y} == y ]] && user_enable waycorrect.service
 ok "System setup done"

@@ -14,7 +14,7 @@ source "$REPO_DIR/lib/doctor.sh"
 
 ANSWER_VARS=(OMARCHY_CHANNEL PKG_OMARCHY PKG_APPS PKG_DEV PKG_AUR DOCKER NORDVPN
   GIT_NAME GIT_EMAIL KB_LAYOUT KB_VARIANT KB_OPTIONS MONITOR_OUTPUT MONITOR_SCALE
-  THEME BROWSER WEBAPP_BROWSER_NAME LOGIN_SCREEN DISCORD_AUTOSTART HIBERNATE HIBERNATE_SIZE_GB SNAPSHOT)
+  THEME BROWSER WEBAPP_BROWSER_NAME LOGIN_SCREEN DISCORD_AUTOSTART WAYCORRECT HIBERNATE HIBERNATE_SIZE_GB SNAPSHOT)
 
 usage() {
   cat <<EOF
@@ -142,10 +142,10 @@ derive_answers() {
 
 default_answers() {
   : "${OMARCHY_CHANNEL:=stable}" "${PKG_OMARCHY:=y}" "${PKG_APPS:=y}" "${PKG_DEV:=y}" "${PKG_AUR:=y}"
-  : "${DOCKER:=y}" "${NORDVPN:=y}" "${LOGIN_SCREEN:=y}" "${DISCORD_AUTOSTART:=y}" "${SNAPSHOT:=y}"
+  : "${DOCKER:=y}" "${NORDVPN:=y}" "${LOGIN_SCREEN:=y}" "${DISCORD_AUTOSTART:=y}" "${WAYCORRECT:=y}" "${SNAPSHOT:=y}"
   : "${GIT_NAME:=$(git config --global user.name 2>/dev/null || true)}"
   : "${GIT_EMAIL:=$(git config --global user.email 2>/dev/null || true)}"
-  : "${KB_LAYOUT:=us,pk,af}" "${KB_VARIANT:=,urd-phonetic,ps}" "${KB_OPTIONS:=compose:caps,shift:both_capslock_cancel}"
+  : "${KB_LAYOUT:=us,phonetic,phonetic}" "${KB_VARIANT:=,urdu,pashto}" "${KB_OPTIONS:=compose:caps,shift:both_capslock_cancel}"
   : "${MONITOR_OUTPUT:=$(ls /sys/class/drm 2>/dev/null | sed -n 's/^card[0-9]*-\(eDP-[0-9]*\)$/\1/p' | head -1)}"
   local ram_gb has_battery=n
   ram_gb=$(awk '/MemTotal/ {print int($2/1048576 + 0.5)}' /proc/meminfo)
@@ -178,6 +178,7 @@ ask_questions() {
   ask WEBAPP_BROWSER_NAME "Browser for Omarchy web apps (chrome / brave / chromium)" "$WEBAPP_BROWSER_NAME"
   ask_yn LOGIN_SCREEN "Use tuigreet as the login screen (replaces the current one)?" "$LOGIN_SCREEN"
   ask_yn DISCORD_AUTOSTART "Start Discord minimized at login?" "$DISCORD_AUTOSTART"
+  ask_yn WAYCORRECT "Set up waycorrect automatic Wayland autocorrect + bar toggle?" "$WAYCORRECT"
   ask_yn HIBERNATE "Set up hibernate (swap file on disk; lid on battery suspends then hibernates after 3 h)?" "$HIBERNATE"
   [[ $HIBERNATE == y ]] && ask HIBERNATE_SIZE_GB "Hibernate swap file size in GB" "$HIBERNATE_SIZE_GB"
   ask_yn SNAPSHOT "Take a snapper snapshot before changing anything?" "$SNAPSHOT"
@@ -280,7 +281,7 @@ cmd_install() {
 
 cmd_update() {
   ASSUME_YES=1
-  cmd_install "system-update,omarchy-core,packages,omarchy-defaults,patches,system-tweaks,hibernate,verify" "" 1 0
+  cmd_install "system-update,omarchy-core,packages,omarchy-defaults,waycorrect,patches,system-tweaks,hibernate,verify" "" 1 0
 }
 
 cmd_doctor() {
@@ -310,11 +311,23 @@ cmd_capture() {
       (( ++changed ))
     fi
   done < <(find "$src" -type f -print0)
-  # New files in your custom bar plugins
+  # New files in your custom bar plugins (only manifest-backed plugins, not empty stubs)
   for f in "$HOME"/.config/omarchy/plugins/abdullah.*; do
-    [[ -d $f ]] || continue
-    rsync -a --exclude __pycache__ "$f/" "$src/.config/omarchy/plugins/$(basename "$f")/" && :
+    [[ -d $f && -f $f/manifest.json ]] || continue
+    rsync -a --delete --exclude __pycache__ --exclude '*.pyc' --exclude '*.bak*' --exclude '*.before-*' "$f/" "$src/.config/omarchy/plugins/$(basename "$f")/" && :
   done
+  # Capture live waycorrect script with portable shebang
+  if [[ -f $HOME/.local/bin/waycorrect && -f $REPO_DIR/optional/waycorrect/waycorrect ]]; then
+    local wtmp; wtmp=$(mktemp)
+    { printf '#!/usr/bin/env python3\n'; tail -n +2 "$HOME/.local/bin/waycorrect"; } >"$wtmp"
+    if ! cmp -s "$wtmp" "$REPO_DIR/optional/waycorrect/waycorrect"; then
+      printf '%s~ optional/waycorrect/waycorrect%s\n' "$C_YLW" "$C_RST"
+      cp -f "$wtmp" "$REPO_DIR/optional/waycorrect/waycorrect"
+      chmod +x "$REPO_DIR/optional/waycorrect/waycorrect"
+      (( ++changed ))
+    fi
+    rm -f "$wtmp"
+  fi
   if grep -rlF "$HOME" "$src" >/dev/null 2>&1; then
     warn "These repo files contain your home path; use \$HOME or ~ so they work for any username: $(grep -rlF "$HOME" "$src" | sed "s|$REPO_DIR/||" | tr '\n' ' ')"
   fi

@@ -4,7 +4,7 @@
   "name": "Hanafi Prayer Times",
   "version": "1.0.0",
   "author": "Abdullah",
-  "description": "Next prayer with a click-open Hanafi timetable and automatic IP location",
+  "description": "Next prayer countdown with a saved city and offline Hanafi timetable",
   "kinds": ["bar-widget"],
   "entryPoints": {"barWidget": "BarWidget.qml"},
   "barWidget": {

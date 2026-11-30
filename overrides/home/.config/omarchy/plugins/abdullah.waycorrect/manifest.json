@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "abdullah.waycorrect",
+  "name": "Waycorrect Autocorrect",
+  "version": "1.0.0",
+  "author": "Abdullah",
+  "description": "Toggle automatic Wayland typo correction on or off",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Waycorrect",
+    "description": "Toggle automatic typo correction on or off",
+    "category": "Utility",
+    "allowMultiple": false
+  }
+}

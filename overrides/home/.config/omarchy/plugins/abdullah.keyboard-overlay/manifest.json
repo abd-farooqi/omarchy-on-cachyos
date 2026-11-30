@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "id": "abdullah.keyboard-overlay",
   "name": "Urdu and Pashto keyboard overlay",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "author": "abdullah",
-  "description": "Shows a non-blocking Urdu or Pashto keyboard map while typing",
+  "description": "Phonetic Urdu and Pashto key map that appears while typing, with the pressed key lit",
   "kinds": [
     "service"
   ],

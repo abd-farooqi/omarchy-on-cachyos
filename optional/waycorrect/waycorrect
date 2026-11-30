@@ -1,0 +1,694 @@
+#!/usr/bin/env python3
+"""
+waycorrect - Automatic, real-time Wayland/Hyprland autocorrect daemon.
+
+Watches physical keyboard events via evdev (requires 'input' group),
+checks completed words on Space / punctuation using SymSpell's 82k English
+frequency dictionary, and replaces typos in-place via wtype.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import selectors
+import signal
+import socket
+import subprocess
+import sys
+import time
+from importlib.resources import files
+from pathlib import Path
+
+import evdev
+from evdev import ecodes
+from symspellpy import SymSpell, Verbosity
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    datefmt="%H:%M:%S",
+)
+log = logging.getLogger("waycorrect")
+
+CONFIG_DIR = Path.home() / ".config" / "waycorrect"
+IGNORE_FILE = CONFIG_DIR / "ignore.txt"
+PAUSED_FILE = CONFIG_DIR / "paused"
+DATA_DIR = Path.home() / ".local" / "share" / "waycorrect"
+VALID_WORDS_FILE = DATA_DIR / "valid_words.txt"
+MISSPELLINGS_FILE = DATA_DIR / "misspellings.tsv"
+
+BLOCKED_CLASSES = {
+    "1password",
+    "bitwarden",
+    "keepassxc",
+    "org.keepassxc.keepassxc",
+    "hyprpolkitagent",
+    "polkit-gnome-authentication-agent-1",
+    "pinentry",
+}
+
+EXTRA_VALID_WORDS = [
+    "autocomplete", "autocorrect", "autostart", "spellcheck", "spellchecker",
+    "keybind", "keybinds", "keybinding", "keybindings", "hotkey", "hotkeys",
+    "username", "usernames", "worktree", "worktrees", "screenshot", "screenshots",
+    "chatting", "downloading", "uninstalling", "restarting", "workflow", "workflows",
+    "onboarding", "middleware", "codebase", "monorepo", "microservices", "webhook",
+    "webhooks", "roadmap", "changelog", "dropdown", "dropdowns", "tooltip", "tooltips",
+    "sidebar", "navbar", "toolbar", "checkbox", "snackbar", "modal", "modals",
+    "frontend", "backend", "fullstack", "devops", "refactor", "refactored", "refactoring",
+    "localhost", "symlink", "symlinks", "distro", "distros", "config", "configs",
+    "plugin", "plugins", "linter", "formatter", "daemon", "daemons", "widget", "widgets",
+]
+
+DEFAULT_IGNORE = {
+    # Casual slang & contractions without apostrophe
+    "bro", "bruh", "idk", "lmao", "lmfao", "omg", "tbh", "imo", "imho", "nvm",
+    "rn", "af", "pls", "plz", "thx", "nah", "yep", "yup", "wtf", "stfu", "fyi",
+    "brb", "irl", "lol", "rofl", "smh", "ngl", "ikr", "lowkey", "highkey", "vibe",
+    "vibes", "okay", "kinda", "gonna", "wanna", "gotta", "lemme", "gimme", "ya",
+    "dont", "cant", "wont", "isnt", "arent", "wasnt", "werent", "doesnt", "didnt",
+    "hasnt", "havent", "hadnt", "wouldnt", "couldnt", "shouldnt", "thats", "whats",
+    "heres", "theres", "youre", "theyre", "weve", "youve", "theyve", "ive", "youll",
+    "theyll", "hes", "shes", "lets", "ain", "aint",
+    # Tech, Linux, Hyprland, CLI commands & dev terms
+    "app", "apps", "repo", "repos", "auth", "login", "logout", "signup", "wifi",
+    "bluetooth", "async", "await", "stdin", "stdout", "stderr", "regex", "cron",
+    "systemd", "journalctl", "systemctl", "hyprctl", "hyprland", "omarchy", "wayland",
+    "xwayland", "evdev", "uinput", "wtype", "kitty", "alacritty", "ghostty", "neovim",
+    "nvim", "vim", "vscode", "obsidian", "discord", "spotify", "chrome", "chromium",
+    "firefox", "slack", "figma", "notion", "github", "gitlab", "vercel", "supabase",
+    "medusa", "nextjs", "typescript", "javascript", "tailwind", "prisma", "postgres",
+    "postgresql", "sqlite", "redis", "nginx", "docker", "kubernetes", "kubectl",
+    "terraform", "pacman", "makepkg", "paru", "yay", "sudo", "chmod", "chown",
+    "mkdir", "rmdir", "grep", "ripgrep", "fzf", "curl", "wget", "tmux", "zsh",
+    "bash", "fish", "pnpm", "npm", "npx", "bun", "deno", "cargo", "rustc", "pip",
+    "pipx", "pytest", "eslint", "prettier", "vite", "webpack", "esbuild", "ssh",
+    "scp", "rsync", "git", "claude", "gemini", "codex", "openai", "anthropic",
+    "chatgpt", "copilot", "llm", "llms", "gpu", "cpu", "ram", "ssd", "nvme", "usb",
+    "hdmi", "vpn", "dns", "ssl", "tls", "jwt", "oauth", "cors", "crud", "sdk",
+    "cli", "gui", "tui", "api", "apis", "url", "urls", "uri", "html", "css", "scss",
+    "svg", "png", "jpg", "jpeg", "webp", "pdf", "csv", "json", "jsonc", "yaml",
+    "yml", "toml", "xml", "sql", "env", "init", "exec", "eval", "proc", "dev",
+    "tmp", "usr", "etc", "var", "opt", "bin", "lib", "pkg", "src", "dist", "docs",
+    "perf", "feat", "chore", "prs", "espanso", "fcitx", "hunspell", "symspell",
+    "waycorrect", "quickshell", "cachyos", "arch", "linux", "macos", "ubuntu",
+    "debian", "fedora", "nixos", "sway", "wlroots", "pipewire", "wireplumber",
+    # Islamic, Arabic-loanword, and South Asian / Urdu-romanized common words
+    "hadith", "hadiths", "ahadith", "sunnah", "salah", "salat", "ummah", "imam",
+    "sheikh", "shaykh", "halal", "haram", "hijab", "dua", "duas", "zakat", "fiqh",
+    "tafsir", "seerah", "sirah", "sahabah", "sahaba", "shariah", "sharia",
+    "bismillah", "inshallah", "inshaallah", "mashallah", "mashaallah",
+    "alhamdulillah", "subhanallah", "jazakallah", "astaghfirullah",
+    "assalamualaikum", "waalaikum", "salam", "salaam", "ameen", "amin", "jannah",
+    "jahannam", "dawah", "dhikr", "zikr", "istighfar", "tawbah", "taqwa",
+    "aqeedah", "aqidah", "madhab", "madhhab", "fatwa", "wudu", "ghusl", "fajr",
+    "dhuhr", "zuhr", "asr", "maghrib", "isha", "jummah", "jumuah", "eid", "hajj",
+    "umrah", "nikah", "khutbah", "surah", "ayah", "ayat", "qibla", "qiblah",
+    "taraweeh", "suhoor", "iftar", "shahadah", "shahada", "barakah", "sadaqah",
+    "nafl", "fard", "wajib", "makruh", "bidah", "shirk", "kufr", "iman", "ihsan",
+    "niyyah", "mufti", "ulama", "ulema", "qari", "hafiz", "bukhari", "tirmidhi",
+    "dawud", "nasai", "majah", "malik", "hanafi", "shafii", "hanbali", "maliki",
+    "allah", "rasulullah", "nabi", "rasool", "muhammad",
+    "yaar", "bhai", "accha", "acha", "theek", "thik", "haan", "nahi", "kya",
+    "kyun", "kaise", "abhi", "phir", "lekin", "magar", "sirf", "bohot", "bahut",
+    "thoda", "zyada", "matlab", "samajh", "pata", "chalo", "dekho", "suno",
+    "bolo", "karo", "karna", "hoga", "hota", "raha", "rahi", "gaya", "gayi",
+    "aaya", "aayi", "wala", "wali", "wale", "mein", "aap", "woh", "yeh", "kuch",
+    "koi", "pkr", "lahore", "karachi", "islamabad", "peshawar", "quetta",
+    "punjab", "sindh", "balochistan", "kpk", "biryani", "chai", "naan", "roti",
+    "desi",
+    # Local/personal
+    "abdullah", "bluum", "truedevs", "superwhisper", "antigravity",
+}
+
+LETTER_KEYS = {
+    ecodes.KEY_A: "a", ecodes.KEY_B: "b", ecodes.KEY_C: "c", ecodes.KEY_D: "d",
+    ecodes.KEY_E: "e", ecodes.KEY_F: "f", ecodes.KEY_G: "g", ecodes.KEY_H: "h",
+    ecodes.KEY_I: "i", ecodes.KEY_J: "j", ecodes.KEY_K: "k", ecodes.KEY_L: "l",
+    ecodes.KEY_M: "m", ecodes.KEY_N: "n", ecodes.KEY_O: "o", ecodes.KEY_P: "p",
+    ecodes.KEY_Q: "q", ecodes.KEY_R: "r", ecodes.KEY_S: "s", ecodes.KEY_T: "t",
+    ecodes.KEY_U: "u", ecodes.KEY_V: "v", ecodes.KEY_W: "w", ecodes.KEY_X: "x",
+    ecodes.KEY_Y: "y", ecodes.KEY_Z: "z",
+}
+
+RESET_KEYS = {
+    ecodes.KEY_ENTER, ecodes.KEY_KPENTER, ecodes.KEY_TAB, ecodes.KEY_ESC,
+    ecodes.KEY_LEFT, ecodes.KEY_RIGHT, ecodes.KEY_UP, ecodes.KEY_DOWN,
+    ecodes.KEY_HOME, ecodes.KEY_END, ecodes.KEY_PAGEUP, ecodes.KEY_PAGEDOWN,
+    ecodes.KEY_DELETE, ecodes.KEY_INSERT,
+}
+
+SHIFT_KEYS = {ecodes.KEY_LEFTSHIFT, ecodes.KEY_RIGHTSHIFT}
+MOD_KEYS = {
+    ecodes.KEY_LEFTCTRL, ecodes.KEY_RIGHTCTRL,
+    ecodes.KEY_LEFTALT, ecodes.KEY_RIGHTALT,
+    ecodes.KEY_LEFTMETA, ecodes.KEY_RIGHTMETA,
+}
+
+POISON_KEYS = {
+    ecodes.KEY_0, ecodes.KEY_1, ecodes.KEY_2, ecodes.KEY_3, ecodes.KEY_4,
+    ecodes.KEY_5, ecodes.KEY_6, ecodes.KEY_7, ecodes.KEY_8, ecodes.KEY_9,
+    ecodes.KEY_MINUS, ecodes.KEY_EQUAL, ecodes.KEY_LEFTBRACE, ecodes.KEY_RIGHTBRACE,
+    ecodes.KEY_BACKSLASH, ecodes.KEY_APOSTROPHE, ecodes.KEY_GRAVE,
+}
+
+
+def is_transposition(a: str, b: str) -> bool:
+    if len(a) != len(b):
+        return False
+    diffs = [i for i in range(len(a)) if a[i] != b[i]]
+    return (
+        len(diffs) == 2
+        and diffs[1] == diffs[0] + 1
+        and a[diffs[0]] == b[diffs[1]]
+        and a[diffs[1]] == b[diffs[0]]
+    )
+
+
+def is_subsequence(short: str, long: str) -> bool:
+    if len(short) >= len(long):
+        return False
+    it = iter(long)
+    return all(ch in it for ch in short)
+
+
+def apply_case(original: str, replacement: str) -> str:
+    if original.isupper():
+        return replacement.upper()
+    if original[0].isupper() and original[1:].islower():
+        return replacement.capitalize()
+    return replacement
+
+
+class Corrector:
+    def __init__(self) -> None:
+        self.sym = SymSpell(max_dictionary_edit_distance=2, prefix_length=7)
+        dict_path = files("symspellpy") / "frequency_dictionary_en_82_765.txt"
+        self.sym.load_dictionary(str(dict_path), term_index=0, count_index=1)
+        for w in EXTRA_VALID_WORDS:
+            self.sym.create_dictionary_entry(w, 5_000_000)
+
+        self.valid_words: set[str] = set()
+        if VALID_WORDS_FILE.exists():
+            self.valid_words = set(
+                w for w in VALID_WORDS_FILE.read_text(encoding="utf-8").splitlines() if w
+            )
+
+        self.misspellings: dict[str, str] = {}
+        if MISSPELLINGS_FILE.exists():
+            for line in MISSPELLINGS_FILE.read_text(encoding="utf-8").splitlines():
+                if "\t" in line:
+                    k, v = line.split("\t", 1)
+                    self.misspellings[k] = v
+
+        self.ignore: set[str] = set(DEFAULT_IGNORE)
+        self._ignore_mtime: float = 0.0
+        self._ensure_ignore_file()
+        self._reload_ignore_if_changed()
+        log.info(
+            "Loaded dictionaries: valid_words=%d, misspellings=%d, ignore=%d",
+            len(self.valid_words),
+            len(self.misspellings),
+            len(self.ignore),
+        )
+
+    def _ensure_ignore_file(self) -> None:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        if not IGNORE_FILE.exists():
+            IGNORE_FILE.write_text(
+                "# Words waycorrect should never auto-correct (one per line)\n",
+                encoding="utf-8",
+            )
+
+    def _reload_ignore_if_changed(self) -> None:
+        try:
+            st = IGNORE_FILE.stat()
+            if st.st_mtime != self._ignore_mtime:
+                self._ignore_mtime = st.st_mtime
+                custom = set()
+                for line in IGNORE_FILE.read_text(encoding="utf-8").splitlines():
+                    word = line.strip().lower()
+                    if word and not word.startswith("#"):
+                        custom.add(word)
+                self.ignore = DEFAULT_IGNORE | custom
+        except OSError:
+            pass
+
+    def add_ignore(self, word: str) -> None:
+        lw = word.strip().lower()
+        if not lw:
+            return
+        self._reload_ignore_if_changed()
+        if lw in self.ignore:
+            return
+        self.ignore.add(lw)
+        try:
+            self._ensure_ignore_file()
+            with IGNORE_FILE.open("a", encoding="utf-8") as f:
+                f.write(lw + "\n")
+            self._ignore_mtime = IGNORE_FILE.stat().st_mtime
+        except OSError as exc:
+            log.warning("Could not save ignored word %s: %s", lw, exc)
+
+    def correct(self, word: str) -> str | None:
+        self._reload_ignore_if_changed()
+        if len(word) < 3 or not word.isalpha():
+            return None
+        # Skip camelCase / mixedCase (e.g. myVar, iPhone) and ALL-CAPS acronyms (e.g. API, HTML)
+        if word.isupper():
+            return None
+        if not word.islower() and not (word[0].isupper() and word[1:].islower()):
+            return None
+
+        lw = word.lower()
+        if lw in self.ignore or lw in self.valid_words:
+            return None
+
+        # Valid dictionary word -> leave untouched
+        exact = self.sym.lookup(lw, Verbosity.TOP, max_edit_distance=0)
+        if exact:
+            return None
+
+        # Curated exact misspelling dictionary (crate-ci/typos + Wikipedia + cspell)
+        if lw in self.misspellings:
+            return apply_case(word, self.misspellings[lw])
+
+        max_d = 1 if len(lw) <= 4 else 2
+        cands = self.sym.lookup(lw, Verbosity.ALL, max_edit_distance=max_d)
+        cands = [c for c in cands if c.term != lw and c.count >= 500_000]
+
+        # Guardrail for edit distance 2: avoid wild false positives like hadith->faith or chekd->child.
+        # Only allow d=2 when the first letter matches AND either:
+        #  - all typed letters are a subsequence of the target (dropped letters, e.g. chekd->checked), or
+        #  - all target letters are a subsequence of typed (extra/doubled letters, e.g. tommorow->tomorrow), or
+        #  - it is a very long word (7+ chars) with the same first & last letter.
+        filtered = []
+        for c in cands:
+            if c.distance == 1:
+                filtered.append(c)
+            elif c.term[0] == lw[0] and (
+                is_subsequence(lw, c.term)
+                or is_subsequence(c.term, lw)
+                or (len(lw) >= 7 and c.term[-1] == lw[-1])
+            ):
+                filtered.append(c)
+
+        if not filtered:
+            return None
+
+        def score(c) -> float:
+            trans_bonus = 100.0 if is_transposition(lw, c.term) else 1.0
+            subseq_bonus = 8.0 if is_subsequence(lw, c.term) else 1.0
+            first_pen = 0.25 if (c.term[0] != lw[0] and not is_transposition(lw, c.term)) else 1.0
+            last_bonus = 3.0 if (c.term[-1] == lw[-1] and not is_transposition(lw, c.term)) else 1.0
+            dist_pen = 1.0 if c.distance == 1 else 0.01
+            len_bonus = 2.0 if len(c.term) == len(lw) else 1.0
+            return c.count * trans_bonus * subseq_bonus * first_pen * last_bonus * dist_pen * len_bonus
+
+        best = max(filtered, key=score)
+        if best.distance == 2 and best.count < 3_000_000:
+            return None
+        if len(lw) == 3 and not is_transposition(lw, best.term) and best.count < 50_000_000:
+            return None
+
+        return apply_case(word, best.term)
+
+
+def query_hyprland_state() -> tuple[str, str]:
+    win_class = ""
+    keymap = "English (US)"
+    try:
+        out = subprocess.check_output(["hyprctl", "activewindow", "-j"], text=True, timeout=1)
+        win_class = json.loads(out).get("class", "").lower()
+    except Exception:
+        pass
+    try:
+        out = subprocess.check_output(["hyprctl", "devices", "-j"], text=True, timeout=1)
+        for kb in json.loads(out).get("keyboards", []):
+            if kb.get("main"):
+                keymap = kb.get("active_keymap", "English (US)")
+                break
+    except Exception:
+        pass
+    return win_class, keymap
+
+
+def find_keyboards() -> list[evdev.InputDevice]:
+    keyboards: list[evdev.InputDevice] = []
+    for path in evdev.list_devices():
+        try:
+            dev = evdev.InputDevice(path)
+            name_l = dev.name.lower()
+            if any(x in name_l for x in ("virtual", "espanso", "ydotool", "wtype")):
+                dev.close()
+                continue
+            caps = dev.capabilities().get(ecodes.EV_KEY, [])
+            if ecodes.KEY_A in caps and ecodes.KEY_Z in caps and ecodes.KEY_SPACE in caps:
+                keyboards.append(dev)
+            else:
+                dev.close()
+        except OSError:
+            pass
+    return keyboards
+
+
+def inject_text(backspaces: int, text: str) -> None:
+    # Brief yield so the focused app finishes processing the triggering keypress
+    time.sleep(0.008)
+    cmd = ["wtype", "-d", "1"]
+    for _ in range(backspaces):
+        cmd.extend(["-k", "BackSpace"])
+    cmd.extend(["--", text])
+    try:
+        subprocess.run(cmd, check=False, timeout=2)
+    except Exception as exc:
+        log.warning("wtype failed: %s", exc)
+
+
+class Daemon:
+    def __init__(self) -> None:
+        self.corrector = Corrector()
+        self.sel = selectors.DefaultSelector()
+        self.devices: dict[str, evdev.InputDevice] = {}
+        self.hypr_sock: socket.socket | None = None
+        self.hypr_buf = ""
+
+        self.active_class, self.active_keymap = query_hyprland_state()
+        self.buf: list[str] = []
+        self.poisoned = False
+        self.last_fix: tuple[str, str, str, float] | None = None
+        self.shift_held: set[int] = set()
+        self.mod_held: set[int] = set()
+        self.running = True
+
+    def reset_buffer(self, poisoned: bool = False, keep_last_fix: bool = False) -> None:
+        self.buf.clear()
+        self.poisoned = poisoned
+        if not keep_last_fix:
+            self.last_fix = None
+
+    def sync_devices(self) -> None:
+        existing_paths = set(self.devices.keys())
+        found = find_keyboards()
+        found_paths = {d.path for d in found}
+
+        for d in found:
+            if d.path not in existing_paths:
+                self.devices[d.path] = d
+                self.sel.register(d, selectors.EVENT_READ, data=("kbd", d))
+                log.info("Watching keyboard: %s (%s)", d.name, d.path)
+            else:
+                d.close()
+
+        for path in list(existing_paths - found_paths):
+            self._remove_device(path)
+
+    def _remove_device(self, path: str) -> None:
+        dev = self.devices.pop(path, None)
+        if dev is not None:
+            try:
+                self.sel.unregister(dev)
+            except Exception:
+                pass
+            try:
+                dev.close()
+            except Exception:
+                pass
+            log.info("Removed keyboard: %s", path)
+
+    def connect_hypr_socket(self) -> None:
+        sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+        runtime = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+        if not sig:
+            return
+        sock_path = Path(runtime) / "hypr" / sig / ".socket2.sock"
+        if not sock_path.exists():
+            return
+        try:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.connect(str(sock_path))
+            s.setblocking(False)
+            self.hypr_sock = s
+            self.sel.register(s, selectors.EVENT_READ, data=("hypr", s))
+            log.info("Connected to Hyprland IPC socket")
+        except OSError as exc:
+            log.warning("Could not connect to Hyprland socket: %s", exc)
+
+    def handle_hypr_events(self) -> None:
+        if self.hypr_sock is None:
+            return
+        try:
+            chunk = self.hypr_sock.recv(4096)
+            if not chunk:
+                self.sel.unregister(self.hypr_sock)
+                self.hypr_sock.close()
+                self.hypr_sock = None
+                return
+            self.hypr_buf += chunk.decode("utf-8", errors="ignore")
+            while "\n" in self.hypr_buf:
+                line, self.hypr_buf = self.hypr_buf.split("\n", 1)
+                if line.startswith("activewindow>>"):
+                    payload = line[len("activewindow>>"):]
+                    self.active_class = payload.split(",", 1)[0].lower()
+                    self.reset_buffer()
+                elif line.startswith("activelayout>>"):
+                    payload = line[len("activelayout>>"):]
+                    parts = payload.split(",", 1)
+                    if len(parts) == 2:
+                        self.active_keymap = parts[1].strip()
+                        self.reset_buffer()
+        except BlockingIOError:
+            pass
+        except OSError:
+            pass
+
+    def handle_key(self, dev: evdev.InputDevice, code: int, value: int) -> None:
+        # value: 0 = release, 1 = press, 2 = repeat
+        if code in SHIFT_KEYS:
+            if value == 0:
+                self.shift_held.discard(code)
+            else:
+                self.shift_held.add(code)
+            return
+
+        if code in MOD_KEYS:
+            if value == 0:
+                self.mod_held.discard(code)
+            else:
+                self.mod_held.add(code)
+                self.reset_buffer()
+            return
+
+        if value == 0:
+            return
+
+        if self.mod_held:
+            self.reset_buffer()
+            return
+
+        if code in RESET_KEYS:
+            self.reset_buffer()
+            return
+
+        if code == ecodes.KEY_BACKSPACE:
+            # Pressing BackSpace right after an auto-correction reverts to the original word
+            # and permanently learns it into ignore.txt so it won't be corrected next time.
+            if value == 1 and self.last_fix is not None:
+                original, fixed, sep, ts = self.last_fix
+                self.last_fix = None
+                if time.monotonic() - ts <= 8.0:
+                    self.corrector.add_ignore(original)
+                    log.info("Undo + learned ignore: %s -> %s", fixed, original)
+                    # User's BackSpace already deleted the trailing separator; remove `fixed` and restore `original + sep`
+                    inject_text(len(fixed), original + sep)
+                    return
+            self.last_fix = None
+            if self.buf:
+                self.buf.pop()
+            elif self.poisoned:
+                # Stay poisoned until whitespace
+                pass
+            return
+
+        # Any non-BackSpace keypress invalidates the pending undo
+        self.last_fix = None
+
+        shifted = bool(self.shift_held)
+
+        # Trigger separators
+        sep: str | None = None
+        poison_next = False
+        if code == ecodes.KEY_SPACE:
+            sep = " "
+        elif code == ecodes.KEY_COMMA and not shifted:
+            sep = ","
+        elif code == ecodes.KEY_DOT and not shifted:
+            sep = "."
+            poison_next = True  # Avoid touching file extensions / domains after '.'
+        elif code == ecodes.KEY_SEMICOLON:
+            sep = ":" if shifted else ";"
+            if shifted:
+                poison_next = True
+        elif code == ecodes.KEY_SLASH and shifted:
+            sep = "?"
+        elif code == ecodes.KEY_1 and shifted:
+            sep = "!"
+
+        if sep is not None:
+            word = "".join(self.buf)
+            was_poisoned = self.poisoned
+            self.reset_buffer(poisoned=poison_next)
+
+            if (
+                not was_poisoned
+                and word
+                and not PAUSED_FILE.exists()
+                and self.active_class not in BLOCKED_CLASSES
+                and "english" in self.active_keymap.lower()
+            ):
+                fixed = self.corrector.correct(word)
+                if fixed and fixed != word:
+                    log.info("Fix: %s -> %s (in %s)", word, fixed, self.active_class or "?")
+                    inject_text(len(word) + len(sep), fixed + sep)
+                    self.last_fix = (word, fixed, sep, time.monotonic())
+            return
+
+        # Letters
+        if code in LETTER_KEYS:
+            if self.poisoned:
+                return
+            ch = LETTER_KEYS[code]
+            caps_on = False
+            try:
+                caps_on = ecodes.LED_CAPSL in dev.leds()
+            except OSError:
+                pass
+            if shifted ^ caps_on:
+                ch = ch.upper()
+            if len(self.buf) < 40:
+                self.buf.append(ch)
+            else:
+                self.reset_buffer(poisoned=True)
+            return
+
+        # Non-letter characters poison current token (paths, flags, numbers, URLs, etc.)
+        if code in POISON_KEYS or code == ecodes.KEY_SLASH:
+            self.reset_buffer(poisoned=True)
+
+    def run(self) -> None:
+        self.sync_devices()
+        self.connect_hypr_socket()
+        log.info(
+            "waycorrect ready (active_class=%s, keymap=%s, keyboards=%d)",
+            self.active_class or "unknown",
+            self.active_keymap,
+            len(self.devices),
+        )
+        last_scan = time.monotonic()
+
+        while self.running:
+            events = self.sel.select(timeout=5.0)
+            for key, _ in events:
+                kind, obj = key.data
+                if kind == "hypr":
+                    self.handle_hypr_events()
+                elif kind == "kbd":
+                    try:
+                        for ev in obj.read():
+                            if ev.type == ecodes.EV_KEY:
+                                self.handle_key(obj, ev.code, ev.value)
+                    except OSError:
+                        self._remove_device(obj.path)
+
+            now = time.monotonic()
+            if now - last_scan >= 10.0:
+                last_scan = now
+                self.sync_devices()
+
+
+def _service_running() -> bool:
+    try:
+        res = subprocess.run(
+            ["systemctl", "--user", "is-active", "--quiet", "waycorrect.service"],
+            check=False,
+            timeout=2,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
+def _ensure_service_started() -> None:
+    if not _service_running():
+        try:
+            subprocess.run(
+                ["systemctl", "--user", "start", "waycorrect.service"],
+                check=False,
+                timeout=5,
+            )
+        except Exception:
+            pass
+
+
+def main() -> int:
+    if len(sys.argv) >= 2:
+        cmd = sys.argv[1]
+        if cmd == "status":
+            running = _service_running()
+            enabled = running and not PAUSED_FILE.exists()
+            if "--json" in sys.argv[2:]:
+                print(json.dumps({"enabled": enabled, "running": running, "paused": PAUSED_FILE.exists()}))
+            else:
+                print("on" if enabled else "off")
+            return 0 if enabled else 1
+        if cmd == "on":
+            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            PAUSED_FILE.unlink(missing_ok=True)
+            _ensure_service_started()
+            print("on")
+            return 0
+        if cmd == "off":
+            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            PAUSED_FILE.touch()
+            print("off")
+            return 0
+        if cmd == "toggle":
+            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            if _service_running() and not PAUSED_FILE.exists():
+                PAUSED_FILE.touch()
+                print("off")
+            else:
+                PAUSED_FILE.unlink(missing_ok=True)
+                _ensure_service_started()
+                print("on")
+            return 0
+        if cmd == "test" and len(sys.argv) >= 3:
+            c = Corrector()
+            for w in sys.argv[2:]:
+                print(f"{w} -> {c.correct(w)}")
+            return 0
+        if cmd == "ignore" and len(sys.argv) >= 3:
+            c = Corrector()
+            with IGNORE_FILE.open("a", encoding="utf-8") as f:
+                for w in sys.argv[2:]:
+                    f.write(w.strip().lower() + "\n")
+            print(f"Added {', '.join(sys.argv[2:])} to {IGNORE_FILE}")
+            return 0
+        print("Usage: waycorrect [on | off | toggle | status [--json] | test <words...> | ignore <words...>]")
+        return 0
+
+    daemon = Daemon()
+
+    def _stop(_sig, _frame) -> None:
+        daemon.running = False
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    daemon.run()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

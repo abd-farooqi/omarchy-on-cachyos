@@ -1,0 +1,1 @@
+{"schemaVersion":1,"id":"abdullah.system-health","name":"Storage & Updates","version":"1.0.0","description":"Disk space, pending updates, and the last update check","kinds":["bar-widget"],"entryPoints":{"barWidget":"Panel.qml"},"barWidget":{"displayName":"Storage & Updates","category":"System","allowMultiple":false},"omarchy":{"clonedFrom":"omarchy.system-update"}}

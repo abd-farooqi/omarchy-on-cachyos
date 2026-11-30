@@ -95,8 +95,24 @@ packages/*.txt         package groups; omarchy-exclude.txt filters Omarchy's lis
 overrides/home/        my configs, copied over Omarchy's defaults (mirrors $HOME)
 templates/             configs generated from the answers (*.tmpl, @@VAR@@)
 patches/               small fixes for running Omarchy from $HOME
-optional/              pieces copied only when chosen (Discord autostart)
+optional/              pieces copied only when chosen (Discord autostart, waycorrect)
 ```
+
+## Automatic Wayland autocorrect (`waycorrect`)
+
+When enabled (default: yes), step `72-waycorrect.sh` installs a lightweight,
+zero-root Wayland autocorrect daemon + the `󰓆` toggle button on the Omarchy bar:
+
+- Builds an isolated venv (`evdev` + `symspellpy`) and compiles curated SCOWL
+  (`en_US-large`) + `cspell-dicts` validation (~136k words) and misspelling
+  (~85k pairs) dictionaries from upstream on install (offline fallback uses
+  SymSpell's bundled 82k list).
+- Autostarts via `~/.config/systemd/user/waycorrect.service` under
+  `graphical-session.target`, runs only on English (US) layouts, and skips
+  password managers, paths, flags, URLs, and code identifiers.
+- Click the `󰓆` bar button (or run `waycorrect toggle` / `on` / `off` / `status`)
+  to pause or resume instantly; hit `BackSpace` right after a fix to undo and
+  permanently learn that word into `~/.config/waycorrect/ignore.txt`.
 
 ### Changing things
 

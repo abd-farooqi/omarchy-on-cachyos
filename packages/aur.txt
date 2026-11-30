@@ -11,4 +11,5 @@ t3code-bin
 hubstaff
 ngrok
 ttf-ia-writer
+superwhisper-bin
 bibata-cursor-theme-bin         # cursor set in uwsm/env

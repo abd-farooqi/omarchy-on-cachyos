@@ -1,32 +1,65 @@
 #!/usr/bin/env python3
-"""Emit activity only; never emit or persist key codes or text."""
+"""Report keyboard activity to the overlay over stdout.
+
+Lines written:
+  key <code>     a key shown on the overlay was pressed (evdev code)
+  activity       any other key was pressed
+  shift 0|1      Shift is now released/held on any keyboard
+  altgr 0|1      AltGr (right Alt) is now released/held on any keyboard
+
+Only overlay key codes leave this process, and only to the shell that started
+it. Nothing is written to disk. Reading /dev/input needs the `input` group.
+"""
 
 import glob
+import json
 import os
 import struct
 import sys
 import threading
 import time
 
-EVENT_SIZE = struct.calcsize("llHHI")
-KEY_PRESS = 1
-KEY_REPEAT = 2
-LEFT_SHIFT = 42
-RIGHT_SHIFT = 54
-shift_lock = threading.Lock()
-shift_keys = set()
+EVENT_FORMAT = "llHHi"
+EVENT_SIZE = struct.calcsize(EVENT_FORMAT)
+EV_KEY = 1
+EV_REP_BIT = 1 << 0x14
+PRESS, REPEAT = 1, 2
+MODIFIERS = {42: "shift", 54: "shift", 100: "altgr"}
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+with open(os.path.join(HERE, "layouts.json"), encoding="utf-8") as handle:
+    OVERLAY_CODES = {key["code"] for key in json.load(handle)["keys"]}
+
+lock = threading.Lock()
+held = {"shift": set(), "altgr": set()}
+watched = set()
+
+
+def emit(line):
+    sys.stdout.write(line + "\n")
+    sys.stdout.flush()
+
+
+def set_modifier(name, key, down):
+    with lock:
+        before = bool(held[name])
+        (held[name].add if down else held[name].discard)(key)
+        after = bool(held[name])
+    if before != after:
+        emit(f"{name} {int(after)}")
 
 
 def keyboard_paths():
+    """Devices with autorepeat are keyboards; mice and touchpads have none."""
     paths = []
-    for name_path in glob.glob("/sys/class/input/event*/device/name"):
+    for ev_path in glob.glob("/sys/class/input/event*/device/capabilities/ev"):
         try:
-            with open(name_path, encoding="utf-8", errors="replace") as handle:
-                name = handle.read().strip().lower()
-        except OSError:
+            with open(ev_path, encoding="ascii") as handle:
+                caps = int(handle.read().strip(), 16)
+        except (OSError, ValueError):
             continue
-        if any(token in name for token in ("keyboard", "hotkeys", "alp0018:00 044e:121b unknown")):
-            paths.append("/dev/input/" + os.path.basename(os.path.dirname(os.path.dirname(name_path))))
+        if caps & EV_REP_BIT:
+            paths.append("/dev/input/" + ev_path.split("/")[4])
     return paths
 
 
@@ -34,48 +67,48 @@ def watch(path):
     try:
         handle = open(path, "rb", buffering=0)
     except OSError:
+        with lock:
+            watched.discard(path)
         return
-    with handle:
-        try:
+    try:
+        with handle:
             while True:
                 data = handle.read(EVENT_SIZE)
                 if len(data) != EVENT_SIZE:
                     return
-                _, _, event_type, code, value = struct.unpack("llHHI", data)
-                if event_type != 1 or not (0 < code < 256):
+                _, _, event_type, code, value = struct.unpack(EVENT_FORMAT, data)
+                if event_type != EV_KEY:
                     continue
-                if code in (LEFT_SHIFT, RIGHT_SHIFT) and value in (0, KEY_PRESS, KEY_REPEAT):
-                    # Aggregate devices so one keyboard's release cannot clear
-                    # Shift while another physical keyboard still holds it.
-                    with shift_lock:
-                        key = (path, code)
-                        if value:
-                            shift_keys.add(key)
-                        else:
-                            shift_keys.discard(key)
-                        shift_held = bool(shift_keys)
-                    sys.stdout.write("shift " + ("1\n" if shift_held else "0\n"))
-                elif value in (KEY_PRESS, KEY_REPEAT):
-                    sys.stdout.write("activity\n")
-                sys.stdout.flush()
-        finally:
-            with shift_lock:
-                stale_keys = {key for key in shift_keys if key[0] == path}
-                if stale_keys:
-                    shift_keys.difference_update(stale_keys)
-                    sys.stdout.write("shift " + ("1\n" if shift_keys else "0\n"))
-                    sys.stdout.flush()
+                if code in MODIFIERS:
+                    set_modifier(MODIFIERS[code], (path, code), value != 0)
+                elif value == PRESS or value == REPEAT:
+                    emit(f"key {code}" if code in OVERLAY_CODES else "activity")
+    except OSError:
+        pass
+    finally:
+        for name in held:
+            for key in [k for k in held[name] if k[0] == path]:
+                set_modifier(name, key, False)
+        with lock:
+            watched.discard(path)
 
 
 def main():
-    paths = keyboard_paths()
-    if not paths:
-        time.sleep(2)
-        return main()
-    for path in paths:
-        threading.Thread(target=watch, args=(path,), daemon=True).start()
+    readable = None
     while True:
-        time.sleep(60)
+        for path in keyboard_paths():
+            with lock:
+                if path in watched:
+                    continue
+                watched.add(path)
+            threading.Thread(target=watch, args=(path,), daemon=True).start()
+        time.sleep(0.5)
+        with lock:
+            now_readable = bool(watched)
+        if now_readable != readable:
+            readable = now_readable
+            emit("access " + ("1" if readable else "0"))
+        time.sleep(4.5)
 
 
 if __name__ == "__main__":

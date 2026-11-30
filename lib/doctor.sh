@@ -128,13 +128,53 @@ check_patches() {
 }
 
 check_plugins() {
-  local json="$HOME/.config/omarchy/shell.json" id missing=()
+  local json="$HOME/.config/omarchy/shell.json" id installed_ids="" missing=()
   [[ -f $json ]] || { fail "Bar layout ~/.config/omarchy/shell.json is missing" "Fix: ./setup.sh --only personal-config" personal-config; return; }
+  local d mid
+  for d in "$HOME"/.config/omarchy/plugins/*; do
+    [[ -d $d ]] || continue
+    mid=$(jq -r '.id // empty' "$d/manifest.json" 2>/dev/null)
+    installed_ids+=$'\n'"${mid:-$(basename "$d")}"
+  done
   for id in $(jq -r '[.bar.layout[][]?.id, .plugins[]?.id] | .[]' "$json" 2>/dev/null | grep -v '^omarchy\.' | sort -u); do
-    [[ -d $HOME/.config/omarchy/plugins/$id ]] || missing+=("$id")
+    grep -Fxq "$id" <<<"$installed_ids" || missing+=("$id")
   done
   (( ${#missing[@]} == 0 )) && pass "All bar plugins in shell.json are installed" ||
     fail "Bar plugins missing: ${missing[*]}" "Fix: ./setup.sh --only personal-config" personal-config
+}
+
+check_waycorrect() {
+  [[ ${WAYCORRECT:-y} == y ]] || return 0
+  local data_dir="$HOME/.local/share/waycorrect"
+  local venv_py="$data_dir/venv/bin/python"
+  if ! id -nG "$USER" | grep -qw input; then
+    warn_check "User $USER is not in the input group (needed by waycorrect)" "Fix: ./setup.sh --only system (then log out and back in)" system
+  fi
+  if [[ -x $HOME/.local/bin/waycorrect && -x $venv_py ]] && "$venv_py" -c 'import evdev, symspellpy' >/dev/null 2>&1; then
+    pass "Waycorrect daemon and Python environment are installed"
+  else
+    fail "Waycorrect is missing or broken" "Fix: ./setup.sh --only waycorrect" waycorrect
+    return
+  fi
+  if [[ -s $data_dir/valid_words.txt && -s $data_dir/misspellings.tsv ]]; then
+    pass "Waycorrect curated SCOWL + cspell dictionaries are built"
+  else
+    warn_check "Waycorrect curated dictionaries are missing (running with SymSpell 82k fallback)" "Fix: ./setup.sh --only waycorrect" waycorrect
+  fi
+  if [[ -f $HOME/.config/systemd/user/graphical-session.target.wants/waycorrect.service ]] ||
+    systemctl --user is-enabled waycorrect.service >/dev/null 2>&1; then
+    pass "Waycorrect autostarts on graphical login"
+  else
+    warn_check "waycorrect.service is not enabled" "Fix: ./setup.sh --only waycorrect,system" waycorrect
+  fi
+  if in_session; then
+    if systemctl --user is-active --quiet waycorrect.service 2>/dev/null; then
+      local st; st=$("$HOME/.local/bin/waycorrect" status 2>/dev/null || echo off)
+      pass "Waycorrect is running ($st)"
+    else
+      warn_check "waycorrect.service is not running" "Start it: systemctl --user start waycorrect.service" waycorrect
+    fi
+  fi
 }
 
 check_shell_running() {
@@ -176,7 +216,7 @@ run_doctor() {
   DOCTOR_FAILS=0 DOCTOR_WARNS=0 DOCTOR_FIX_STEPS=()
   title "Health check"
   check_tree; check_links; check_commands; check_env; check_hypr_config
-  check_login; check_lock; check_power; check_first_run; check_patches; check_plugins
+  check_login; check_lock; check_power; check_first_run; check_patches; check_plugins; check_waycorrect
   check_shell_running; check_packages; check_updates
   echo
   if (( DOCTOR_FAILS == 0 && DOCTOR_WARNS == 0 )); then

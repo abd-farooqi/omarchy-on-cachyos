@@ -14,6 +14,9 @@ BarWidget {
   property var days: []
   property string loadedDay: ""
   property string errorText: ""
+  property string savedCity: ""
+  property string savedCountry: ""
+  property string updatedAt: ""
   property date now: new Date()
   readonly property var utcOffset: location && location.timezone ? location.timezone.offset : undefined
   readonly property var display: Model.display(days, now, city, errorText, utcOffset)
@@ -21,85 +24,57 @@ BarWidget {
   function open() { opened = true }
   function close() { opened = false }
   function togglePanel() { opened = !opened }
+  IpcHandler {
+    target: "abdullah.prayer-times"
+    function open(): void { root.open() }
+    function close(): void { root.close() }
+  }
 
   function refresh() {
-    if (locate.running || fetch.running) return
-    locate.running = true
+    runCalendar(["--refresh"])
+  }
+  function runCalendar(arguments) {
+    if (calendarProc.running) return
+    calendarProc.command = ["python", decodeURIComponent(Qt.resolvedUrl("calendar.py").toString().replace(/^file:\/\//, ""))].concat(arguments || [])
+    calendarProc.running = true
   }
 
-  function loadTimes() {
-    var calendarDate = Model.dateParts(now, utcOffset)
-    fetch.command = ["curl", "--fail", "--silent", "--show-error", "--max-time", "20",
-      "https://api.aladhan.com/v1/calendar/" + calendarDate.year + "/" + calendarDate.month
-      + "?latitude=" + location.latitude + "&longitude=" + location.longitude
-      + "&method=1&school=1"]
-    fetch.running = true
-  }
-
-  Component.onCompleted: refresh()
+  Component.onCompleted: runCalendar([])
 
   SystemClock {
     precision: SystemClock.Minutes
     onDateChanged: {
       root.now = date
-      if (root.loadedDay !== Model.dayKey(date, root.utcOffset) && !root.errorText) root.refresh()
+      if (root.loadedDay !== Model.dayKey(date, root.utcOffset)) root.runCalendar([])
     }
   }
 
   Timer {
-    interval: 900000
+    interval: 3600000
     running: true
     repeat: true
-    onTriggered: root.refresh()
+    onTriggered: root.runCalendar([])
   }
 
   Process {
-    id: locate
-    command: ["curl", "--fail", "--silent", "--show-error", "--max-time", "15",
-      "https://ipwho.is/?fields=success,city,country,latitude,longitude,timezone"]
+    id: calendarProc
     stdout: StdioCollector {
       onStreamFinished: {
         try {
           var result = JSON.parse(text)
-          if (result.success !== true || !result.city || typeof result.latitude !== "number"
-              || typeof result.longitude !== "number" || !result.timezone
-              || typeof result.timezone.offset !== "number") throw new Error("Invalid location")
-          var label = result.city + ", " + result.country
-          if (label !== root.city) root.days = []
-          root.city = label
-          root.location = result
-          root.errorText = ""
-          root.loadTimes()
-        } catch (error) {
-          root.errorText = "Unable to detect city by IP. Click to retry."
-        }
+          root.city = result.city || ""
+          root.savedCity = result.savedCity || ""
+          root.savedCountry = result.savedCountry || ""
+          root.days = result.days || []
+          root.location = {timezone: {offset: result.offset}}
+          root.updatedAt = result.updatedAt || ""
+          root.errorText = result.error || ""
+          root.loadedDay = Model.dayKey(root.now, root.utcOffset)
+        } catch (error) { root.errorText = "Could not read saved prayer times." }
       }
-    }
-    onExited: function(exitCode, exitStatus) {
-      if (exitCode !== 0) root.errorText = "IP location unavailable. Click to retry."
     }
   }
 
-  Process {
-    id: fetch
-    stdout: StdioCollector {
-      onStreamFinished: {
-        try {
-          var response = JSON.parse(text)
-          if (response.code !== 200 || !Array.isArray(response.data) || !response.data.length)
-            throw new Error("Invalid prayer timetable")
-          root.days = response.data
-          root.loadedDay = Model.dayKey(root.now, root.utcOffset)
-          root.errorText = ""
-        } catch (error) {
-          root.errorText = "Unable to update. Click to retry."
-        }
-      }
-    }
-    onExited: function(exitCode, exitStatus) {
-      if (exitCode !== 0) root.errorText = "Offline or service unavailable. Click to retry."
-    }
-  }
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
@@ -146,6 +121,7 @@ BarWidget {
         Text {
           width: parent.width
           text: root.city || "Detecting your city..."
+          textFormat: Text.PlainText
           color: Commons.Color.foreground
           font.family: Style.font.family
           font.pixelSize: Style.font.title
@@ -158,6 +134,15 @@ BarWidget {
           opacity: 0.65
           font.family: Style.font.family
           font.pixelSize: Style.font.caption
+        }
+        Text {
+          width: parent.width
+          text: root.display.countdown || ""
+          textFormat: Text.PlainText
+          color: Commons.Color.accent
+          font.family: Style.font.family
+          font.pixelSize: Style.font.body
+          visible: text !== ""
         }
         PanelSeparator { width: parent.width }
         Column {
@@ -201,6 +186,7 @@ BarWidget {
           width: parent.width
           visible: root.errorText !== "" || !root.display.rows.length
           text: root.errorText || "Loading prayer times..."
+          textFormat: Text.PlainText
           wrapMode: Text.WordWrap
           color: Commons.Color.foreground
           font.family: Style.font.family
@@ -209,7 +195,7 @@ BarWidget {
         PanelSeparator { width: parent.width }
         Text {
           width: parent.width
-          text: "Auto location by IP · Karachi method\nPrayer start times, not mosque jamaat times."
+          text: "Saved city · Karachi method / Hanafi\nPrayer start times, not mosque jamaat times."
           color: Commons.Color.foreground
           opacity: 0.55
           font.family: Style.font.family
@@ -219,10 +205,43 @@ BarWidget {
         PanelActionButton {
           width: parent.width
           implicitHeight: Style.space(34)
-          iconText: locate.running || fetch.running ? "Updating..." : "Refresh location & times"
+          iconText: calendarProc.running ? "Updating..." : "Refresh saved timetable"
+          enabled: !calendarProc.running
           fontSize: Style.font.caption
           focusable: true
           onClicked: root.refresh()
+        }
+        Text {
+          width: parent.width
+          text: root.updatedAt ? "Updated " + new Date(root.updatedAt).toLocaleString(Qt.locale(Commons.I18n.formatLocale), "d MMM, HH:mm") : "No timetable saved yet"
+          textFormat: Text.PlainText
+          color: Commons.Color.foreground
+          opacity: 0.6
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+        }
+        Row {
+          width: parent.width
+          spacing: Style.space(8)
+          TextField { id: cityField; width: (parent.width - parent.spacing) / 2; placeholderText: root.savedCity || "City" }
+          TextField { id: countryField; width: (parent.width - parent.spacing) / 2; placeholderText: root.savedCountry || "Country" }
+        }
+        Row {
+          spacing: Style.space(8)
+          Button {
+            text: "Save city"
+            enabled: !calendarProc.running && cityField.text.trim() !== "" && countryField.text.trim() !== ""
+            foreground: Commons.Color.foreground
+            focusable: true
+            onClicked: root.runCalendar(["--city", cityField.text, "--country", countryField.text])
+          }
+          Button {
+            text: "Detect by IP"
+            enabled: !calendarProc.running
+            foreground: Commons.Color.foreground
+            focusable: true
+            onClicked: root.runCalendar(["--detect"])
+          }
         }
       }
     }

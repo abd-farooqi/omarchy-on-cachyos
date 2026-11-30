@@ -1,14 +1,8 @@
 {
   "bar": {
-    "centerAnchor": "omarchy.clock",
+    "background": "glassy",
     "layout": {
       "center": [
-        {
-          "id": "omarchy.indicators"
-        },
-        {
-          "id": "omarchy.system-update"
-        },
         {
           "format": "ddd d MMM h:mm AP",
           "formatAlt": "d MMMM 'W'ww yyyy",
@@ -16,13 +10,45 @@
           "verticalFormat": "HH\n—\nmm"
         },
         {
+          "cities": [
+            {
+              "name": "Karachi",
+              "zone": "Asia/Karachi"
+            },
+            {
+              "name": "Tokyo",
+              "zone": "Asia/Tokyo"
+            },
+            {
+              "name": "Los Angeles",
+              "zone": "America/Los_Angeles"
+            },
+            {
+              "name": "New York",
+              "zone": "America/New_York"
+            },
+            {
+              "name": "London",
+              "zone": "Europe/London"
+            }
+          ],
+          "id": "omarchy.elsewhen"
+        }
+      ],
+      "centerBegin": [
+        {
+          "id": "omarchy.indicators"
+        }
+      ],
+      "centerEnd": [
+        {
+          "id": "omarchy.weather"
+        },
+        {
           "id": "abdullah.keyboard-layout"
         },
         {
-          "id": "abdullah.prayer-times"
-        },
-        {
-          "id": "omarchy.weather"
+          "id": "abdullah.waycorrect"
         }
       ],
       "left": [
@@ -34,6 +60,9 @@
         },
         {
           "id": "omarchy.spacer"
+        },
+        {
+          "id": "abdullah.prayer-times"
         }
       ],
       "right": [
@@ -41,14 +70,14 @@
           "id": "omarchy.tray"
         },
         {
-          "id": "petrzpav.slack",
-          "hideWhenRead": true
+          "hideWhenRead": true,
+          "id": "petrzpav.slack"
         },
         {
           "id": "abdullah.system-usage"
         },
         {
-          "id": "omarchy.agents"
+          "id": "abdullah.agents"
         },
         {
           "id": "omarchy.monitor"
@@ -69,11 +98,21 @@
           "id": "abdullah.power",
           "showPercentage": true
         }
+      ],
+      "tray": [
+        {
+          "id": "superwhisper.panel"
+        }
       ]
     },
-    "position": "top",
-    "transparent": false
+    "position": "top"
   },
+  "cloneSourceRestores": [
+    "abdullah.emojis"
+  ],
+  "disabledPlugins": [
+    "omarchy.emojis"
+  ],
   "idle": {
     "lock": 300,
     "screensaver": 150
@@ -81,6 +120,9 @@
   "plugins": [
     {
       "id": "abdullah.keyboard-overlay"
+    },
+    {
+      "id": "abdullah.emojis"
     }
   ],
   "version": 1

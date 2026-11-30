@@ -38,6 +38,7 @@ omasnap                         # Omarchy repo; screenshots
 ttfx                            # Omarchy repo; screensaver
 gnome-keyring
 python
+hunspell                        # unmunch for waycorrect SCOWL dictionary expansion
 
 # Audio
 pipewire
